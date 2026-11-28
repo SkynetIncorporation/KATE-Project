@@ -50,6 +50,12 @@ MATERIAS_IDEAL_DEFAULT = 6
 # (mayor que 1 para que compita con el valor base de una sección, ~20-40 puntos).
 FACTOR_DESVIO_MATERIAS = 2.0
 
+# "minimizar_huecos" (preferencia del horario completo, activa POR DEFECTO en
+# armar_horario): un hueco es el tiempo libre entre dos clases del mismo día que
+# supera esta tolerancia (minutos). Cada hora de hueco cuesta peso * ESCALA_PREFERENCIA
+# puntos (con importancia "normal": 10 puntos por hora de hueco).
+HUECO_TOLERANCIA_MIN = 30
+
 
 # ---------------------------------------------------------------------------
 # Utilidades de tiempo y texto
@@ -213,6 +219,25 @@ TIPOS_RESTRICCION: dict[str, dict] = {
             "importancia": "normal",
         },
     },
+    "minimizar_huecos": {
+        "categoria": "preferencia",
+        "dureza_permitida": ["blanda"],
+        "descripcion": (
+            "Castiga los horarios con huecos: el tiempo libre entre dos clases del mismo "
+            "día que supera 'tolerancia_min' minutos cuesta puntos por hora (según "
+            "importancia o peso). Se aplica POR DEFECTO (importancia normal, tolerancia "
+            f"{HUECO_TOLERANCIA_MIN} min) aunque no se pida; envíala solo para cambiar "
+            "su importancia o tolerancia, o usa penalizar_huecos=false para quitarla."
+        ),
+        "campos": {},
+        "campos_opcionales": {
+            "tolerancia_min": f"minutos >= 0 (por omisión {HUECO_TOLERANCIA_MIN})"
+        },
+        "ejemplo": {
+            "tipo": "minimizar_huecos", "dureza": "blanda", "importancia": "fuerte",
+            "tolerancia_min": 20,
+        },
+    },
     "preferir_hora": {
         "categoria": "preferencia",
         "dureza_permitida": ["blanda"],
@@ -311,6 +336,14 @@ def validar_restricciones(restricciones: list[dict] | None) -> list[dict]:
             n["cantidad"] = _entero_positivo(
                 tipo, "cantidad", r.get("cantidad", MATERIAS_IDEAL_DEFAULT)
             )
+        elif tipo == "minimizar_huecos":
+            try:
+                tolerancia = float(r.get("tolerancia_min", HUECO_TOLERANCIA_MIN))
+            except (TypeError, ValueError):
+                raise ValueError("minimizar_huecos: 'tolerancia_min' debe ser un número.")
+            if tolerancia < 0:
+                raise ValueError("minimizar_huecos: 'tolerancia_min' no puede ser negativa.")
+            n["tolerancia_min"] = tolerancia
         elif tipo == "preferir_hora":
             _a_minutos(r["hora"])  # lanza ValueError si el formato es inválido
             n["hora"] = r["hora"]
@@ -386,6 +419,11 @@ def _describir_base(r: dict) -> str:
         return f"mínimo {r['materias']} materias"
     if t == "max_materias":
         return f"máximo {r['materias']} materias"
+    if t == "minimizar_huecos":
+        return (
+            f"minimizar huecos entre clases (más de {r['tolerancia_min']:g} min libres "
+            "en un mismo día)"
+        )
     if t == "preferir_num_materias":
         return f"preferir {r['cantidad']} materias en el horario"
     if t == "ventana_libre":
@@ -494,8 +532,8 @@ def _coincide_requisito(clase: dict, r: dict) -> bool:
 def _bono_blanda(clase: dict, r: dict) -> float:
     """Puntos que una preferencia blanda suma (o resta) a una sección."""
     puntos = r["peso"] * ESCALA_PREFERENCIA
-    if r["tipo"] == "preferir_num_materias":
-        return 0.0  # global: se evalúa sobre el horario completo (_ajuste_materias)
+    if r["tipo"] in ("preferir_num_materias", "minimizar_huecos"):
+        return 0.0  # global: se evalúa sobre el horario completo (_ajuste_materias, _penalizacion_huecos)
     if r["tipo"] == "preferir_hora":
         if not _tiene_horario(clase):
             return 0.0
@@ -518,7 +556,14 @@ def _violaciones(elegidas: list[dict], blandas: list[dict] | None) -> list[dict]
     for r in blandas or []:
         puntos = r["peso"] * ESCALA_PREFERENCIA
         texto = describir_restriccion(r)
-        if r["tipo"] == "preferir_num_materias":
+        if r["tipo"] == "minimizar_huecos":
+            for dia, minutos in sorted(_huecos_por_dia(elegidas, r["tolerancia_min"]).items()):
+                resultado.append({
+                    "restriccion": texto, "nrc": None, "materia": None,
+                    "dia": dia, "horas_hueco": round(minutos / 60, 2),
+                    "costo": round(puntos * minutos / 60, 2),
+                })
+        elif r["tipo"] == "preferir_num_materias":
             n_mat = _n_materias(elegidas)
             if n_mat != r["cantidad"]:
                 resultado.append({
@@ -618,6 +663,54 @@ def _ajuste_materias(n: int, blandas: list[dict] | None) -> float:
     )
 
 
+def _huecos_por_dia(elegidas: list[dict], tolerancia_min: float) -> dict[str, int]:
+    """Minutos de hueco por día: tiempo libre entre clases consecutivas > tolerancia."""
+    por_dia: dict[str, list[tuple[int, int]]] = {}
+    for c in elegidas:
+        if not _tiene_horario(c):
+            continue
+        ini, fin = _intervalo(c)
+        for d in c["dias"]:
+            por_dia.setdefault(d, []).append((ini, fin))
+    huecos: dict[str, int] = {}
+    for d, intervalos in por_dia.items():
+        intervalos.sort()
+        fin_max = intervalos[0][1]
+        total = 0
+        for ini, fin in intervalos[1:]:
+            if ini - fin_max > tolerancia_min:
+                total += ini - fin_max
+            fin_max = max(fin_max, fin)
+        if total:
+            huecos[d] = total
+    return huecos
+
+
+def _penalizacion_huecos(elegidas: list[dict], blandas: list[dict] | None) -> float:
+    """Puntos que restan los huecos del horario completo (>= 0).
+
+    No es monótona (agregar una clase puede rellenar un hueco), por eso el
+    backtracking la excluye de su cota y solo la descuenta al evaluar un horario.
+    """
+    return sum(
+        r["peso"] * ESCALA_PREFERENCIA
+        * sum(_huecos_por_dia(elegidas, r["tolerancia_min"]).values()) / 60
+        for r in blandas or [] if r["tipo"] == "minimizar_huecos"
+    )
+
+
+def _tolerancia_huecos(blandas: list[dict] | None) -> float:
+    """Tolerancia de la preferencia de huecos (o la de por defecto, solo para medir)."""
+    for r in blandas or []:
+        if r["tipo"] == "minimizar_huecos":
+            return r["tolerancia_min"]
+    return HUECO_TOLERANCIA_MIN
+
+
+def _hay_huecos_blandos(blandas: list[dict] | None) -> bool:
+    return any(r["tipo"] == "minimizar_huecos" for r in blandas or [])
+
+
 def _delta_materias(n: int, blandas: list[dict] | None) -> float:
     """Cambio del término global al pasar de n a n + 1 materias."""
     return _ajuste_materias(n + 1, blandas) - _ajuste_materias(n, blandas)
@@ -654,8 +747,10 @@ def _resultado(
     blandas: list[dict] | None = None,
 ) -> dict:
     base = sum(valor_clase(c) for c in elegidas)
-    total = sum(_valor(c, blandas) for c in elegidas) + _ajuste_materias(
-        _n_materias(elegidas), blandas
+    total = (
+        sum(_valor(c, blandas) for c in elegidas)
+        + _ajuste_materias(_n_materias(elegidas), blandas)
+        - _penalizacion_huecos(elegidas, blandas)
     )
     violaciones = _violaciones(elegidas, blandas)
     return {
@@ -670,6 +765,7 @@ def _resultado(
         "evaluaciones": evaluaciones,
         "violaciones": violaciones,
         "costo_violaciones": round(sum(v["costo"] for v in violaciones), 2),
+        "horas_hueco": round(sum(_huecos_por_dia(elegidas, _tolerancia_huecos(blandas)).values()) / 60, 2),
     }
 
 
@@ -698,8 +794,10 @@ def horario_fuerza_bruta(
         evaluaciones += 1
         if not _es_factible(subconjunto, plan, requisitos, minimos):
             continue
-        valor = sum(_valor(c, blandas) for c in subconjunto) + _ajuste_materias(
-            len(subconjunto), blandas
+        valor = (
+            sum(_valor(c, blandas) for c in subconjunto)
+            + _ajuste_materias(len(subconjunto), blandas)
+            - _penalizacion_huecos(subconjunto, blandas)
         )
         if valor > mejor_valor:
             mejor_valor = valor
@@ -760,7 +858,13 @@ def horario_voraz(
         if clase in elegidas:
             continue
         evaluaciones += 1
-        if _valor(clase, blandas) + _delta_materias(len(elegidas), blandas) <= 0:
+        ganancia = _valor(clase, blandas) + _delta_materias(len(elegidas), blandas)
+        if _hay_huecos_blandos(blandas):
+            ganancia -= (
+                _penalizacion_huecos(elegidas + [clase], blandas)
+                - _penalizacion_huecos(elegidas, blandas)
+            )
+        if ganancia <= 0:
             continue
         if not _puede_agregar(clase, elegidas, plan):
             continue
@@ -832,6 +936,7 @@ def horario_backtracking(
     exigen_negativas = bool(
         requisitos or minimos
         or any(r["tipo"] == "preferir_num_materias" for r in blandas or [])
+        or _hay_huecos_blandos(blandas)  # una sección de valor <= 0 puede rellenar un hueco
     )
     est = {
         "nodos": 0,
@@ -882,8 +987,11 @@ def horario_backtracking(
         est["nodos"] += 1
         if est["nodos"] > MAX_NODOS_BACKTRACKING:
             raise _LimiteNodos
-        if valor > est["mejor_valor"] and cumple_completo(elegidas):
-            est["mejor_valor"] = valor
+        # 'valor' no descuenta huecos (la cota sigue siendo admisible: la penalización
+        # es >= 0); el horario sí se evalúa con ellos descontados.
+        real = valor - _penalizacion_huecos(elegidas, blandas)
+        if real > est["mejor_valor"] and cumple_completo(elegidas):
+            est["mejor_valor"] = real
             est["mejor"] = list(elegidas)
         if not alcanzable(elegidas, creditos, viables):
             est["podas_factibilidad"] += 1
@@ -948,11 +1056,23 @@ def resolver(
     estrategia: str,
     nrcs: list[str] | None = None,
     restricciones: list[dict] | None = None,
+    penalizar_huecos: bool = True,
 ) -> dict:
-    """Pipeline completo: validar -> filtrar NRC -> algoritmo con restricciones de plan."""
+    """Pipeline completo: validar -> filtrar NRC -> algoritmo con restricciones de plan.
+
+    penalizar_huecos: si es True y el usuario no pidió 'minimizar_huecos', se agrega
+    esa preferencia blanda por defecto (importancia normal).
+    """
     if estrategia not in ESTRATEGIAS:
         raise ValueError(f"Estrategia desconocida: {estrategia}. Usa {list(ESTRATEGIAS)}.")
     reglas = validar_restricciones(restricciones)
+    huecos_por_defecto = penalizar_huecos and not any(
+        r["tipo"] == "minimizar_huecos" for r in reglas
+    )
+    if huecos_por_defecto:
+        reglas += validar_restricciones(
+            [{"tipo": "minimizar_huecos", "dureza": "blanda", "importancia": "normal"}]
+        )
     candidatas = [c for c in CLASES_STUB if nrcs is None or c["nrc"] in nrcs]
     n_inicial = len(candidatas)
     requisitos = [r for r in reglas if _clase(r) == "requisito"]
@@ -970,6 +1090,7 @@ def resolver(
         candidatas, plan=plan, requisitos=requisitos, blandas=blandas, minimos=minimos
     )
     resultado["restricciones_aplicadas"] = [describir_restriccion(r) for r in reglas]
+    resultado["huecos_por_defecto"] = huecos_por_defecto
     resultado["candidatas_iniciales"] = n_inicial
     resultado["candidatas_tras_filtros"] = len(candidatas)
     resultado["descartados_por_filtro"] = diagnostico
@@ -1013,6 +1134,7 @@ def armar_horario(
     estrategia: str = "voraz",
     nrcs: list[str] | None = None,
     restricciones: list[dict] | None = None,
+    penalizar_huecos: bool = True,
 ) -> dict:
     """Arma un horario sin conflictos maximizando el valor total.
 
@@ -1034,6 +1156,11 @@ def armar_horario(
     'preferir_num_materias' es blanda y fija la cantidad ideal ('cantidad', por omisión
     6): cada materia de más o de menos resta puntos según 'importancia'. 'num_materias'
     en la respuesta dice cuántas quedaron.
+    HUECOS: por defecto SIEMPRE se castigan los huecos entre clases de un mismo día
+    ('minimizar_huecos', blanda, importancia normal, tolerancia 30 min); 'horas_hueco' y
+    'violaciones' (con "dia") dicen cuánto hueco quedó. Envía 'minimizar_huecos' solo para
+    cambiar su importancia o tolerancia ("odio los huecos" => fuerte). Si el usuario dice
+    que no le importan, pasa penalizar_huecos=false.
     PROFESORES: 'excluir_profesor' e 'incluir_profesor' aceptan dureza "dura" o "blanda".
     Dura: excluir descarta sus NRC; incluir exige al menos una sección de ese profesor.
     Blanda: excluir penaliza y incluir bonifica sus NRC, según 'importancia'. Excluir e
@@ -1048,7 +1175,7 @@ def armar_horario(
     'violaciones' lista qué preferencias blandas quedaron incumplidas, en qué NRC y
     cuántos puntos costó: úsala para explicar los tradeoffs de cada plan.
     """
-    return resolver(estrategia, nrcs, restricciones)
+    return resolver(estrategia, nrcs, restricciones, penalizar_huecos)
 
 if __name__ == "__main__":
     mcp.run()
