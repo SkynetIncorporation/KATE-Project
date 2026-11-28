@@ -43,6 +43,13 @@ IMPORTANCIAS: dict[str, float] = {
 # menos de esta fracción de su bonificación máxima.
 UMBRAL_CUMPLIMIENTO = 0.5
 
+# Cantidad ideal de materias por horario cuando el usuario no da otra.
+MATERIAS_IDEAL_DEFAULT = 6
+# "preferir_num_materias" es una preferencia del horario completo: cada materia de
+# diferencia con la cantidad ideal cuesta peso * ESCALA_PREFERENCIA * este factor
+# (mayor que 1 para que compita con el valor base de una sección, ~20-40 puntos).
+FACTOR_DESVIO_MATERIAS = 2.0
+
 
 # ---------------------------------------------------------------------------
 # Utilidades de tiempo y texto
@@ -140,6 +147,20 @@ TIPOS_RESTRICCION: dict[str, dict] = {
         "campos": {"creditos": "número > 0"},
         "ejemplo": {"tipo": "min_creditos", "dureza": "dura", "creditos": 20},
     },
+    "min_materias": {
+        "categoria": "minimo",
+        "dureza_permitida": ["dura"],
+        "descripcion": "El horario debe tener al menos la cantidad de materias dada.",
+        "campos": {"materias": "entero > 0"},
+        "ejemplo": {"tipo": "min_materias", "dureza": "dura", "materias": 4},
+    },
+    "max_materias": {
+        "categoria": "plan",
+        "dureza_permitida": ["dura"],
+        "descripcion": "El horario no puede tener más de la cantidad de materias dada.",
+        "campos": {"materias": "entero > 0"},
+        "ejemplo": {"tipo": "max_materias", "dureza": "dura", "materias": 7},
+    },
     "ventana_libre": {
         "categoria": "filtro",
         "dureza_permitida": ["dura", "blanda"],
@@ -177,6 +198,21 @@ TIPOS_RESTRICCION: dict[str, dict] = {
         "campos": {"profesor": "texto (nombre o apellido del profesor)"},
         "ejemplo": {"tipo": "incluir_profesor", "dureza": "blanda", "profesor": "Lopez Alcala", "importancia": "fuerte"},
     },
+    "preferir_num_materias": {
+        "categoria": "preferencia",
+        "dureza_permitida": ["blanda"],
+        "descripcion": (
+            "Prefiere un horario con esta cantidad de materias: cada materia de más o "
+            "de menos resta puntos (según importancia o peso). Si se omite 'cantidad', "
+            f"el ideal es {MATERIAS_IDEAL_DEFAULT} materias."
+        ),
+        "campos": {},
+        "campos_opcionales": {"cantidad": f"entero > 0 (por omisión {MATERIAS_IDEAL_DEFAULT})"},
+        "ejemplo": {
+            "tipo": "preferir_num_materias", "dureza": "blanda", "cantidad": 5,
+            "importancia": "normal",
+        },
+    },
     "preferir_hora": {
         "categoria": "preferencia",
         "dureza_permitida": ["blanda"],
@@ -191,6 +227,16 @@ TIPOS_RESTRICCION: dict[str, dict] = {
         },
     },
 }
+
+
+def _entero_positivo(tipo: str, campo: str, valor) -> int:
+    try:
+        numero = float(valor)
+    except (TypeError, ValueError):
+        raise ValueError(f"{tipo}: '{campo}' debe ser un entero mayor que 0.") from None
+    if numero <= 0 or numero != int(numero):
+        raise ValueError(f"{tipo}: '{campo}' debe ser un entero mayor que 0.")
+    return int(numero)
 
 
 def validar_restricciones(restricciones: list[dict] | None) -> list[dict]:
@@ -259,6 +305,12 @@ def validar_restricciones(restricciones: list[dict] | None) -> list[dict]:
             if not str(r["profesor"]).strip():
                 raise ValueError("incluir_profesor: 'profesor' no puede estar vacío.")
             n["profesor"] = str(r["profesor"]).strip()
+        elif tipo in ("min_materias", "max_materias"):
+            n["materias"] = _entero_positivo(tipo, "materias", r["materias"])
+        elif tipo == "preferir_num_materias":
+            n["cantidad"] = _entero_positivo(
+                tipo, "cantidad", r.get("cantidad", MATERIAS_IDEAL_DEFAULT)
+            )
         elif tipo == "preferir_hora":
             _a_minutos(r["hora"])  # lanza ValueError si el formato es inválido
             n["hora"] = r["hora"]
@@ -303,6 +355,13 @@ def validar_restricciones(restricciones: list[dict] | None) -> list[dict]:
             f"min_creditos ({max(minimos):g}) no puede ser mayor que "
             f"max_creditos ({min(maximos):g})."
         )
+    mat_max = [n["materias"] for n in normalizadas if n["tipo"] == "max_materias"]
+    mat_min = [n["materias"] for n in normalizadas if n["tipo"] == "min_materias"]
+    if mat_max and mat_min and max(mat_min) > min(mat_max):
+        raise ValueError(
+            f"min_materias ({max(mat_min)}) no puede ser mayor que "
+            f"max_materias ({min(mat_max)})."
+        )
     return normalizadas
 
 
@@ -323,6 +382,12 @@ def _describir_base(r: dict) -> str:
         return f"máximo {r['creditos']:g} créditos en total"
     if t == "min_creditos":
         return f"mínimo {r['creditos']:g} créditos en total"
+    if t == "min_materias":
+        return f"mínimo {r['materias']} materias"
+    if t == "max_materias":
+        return f"máximo {r['materias']} materias"
+    if t == "preferir_num_materias":
+        return f"preferir {r['cantidad']} materias en el horario"
     if t == "ventana_libre":
         return f"ventana libre de {r['inicio']} a {r['fin']} los días {', '.join(r['dias'])}"
     if t == "incluir_materia":
@@ -363,6 +428,11 @@ def _cumple_filtro(clase: dict, r: dict) -> bool:
     raise ValueError(f"{t} no es un filtro.")
 
 
+def _n_materias(subconjunto: list[dict]) -> int:
+    """Materias distintas del horario (una sección por clave: el modelo lo garantiza)."""
+    return len({c["clave"] for c in subconjunto})
+
+
 def _total_creditos(subconjunto: list[dict]) -> int:
     return sum(c["creditos"] for c in subconjunto)
 
@@ -371,6 +441,8 @@ def _cumple_plan(subconjunto: list[dict], r: dict) -> bool:
     """True si el horario (posiblemente parcial) satisface la restricción de plan r."""
     if r["tipo"] == "max_creditos":
         return _total_creditos(subconjunto) <= r["creditos"]
+    if r["tipo"] == "max_materias":
+        return _n_materias(subconjunto) <= r["materias"]
     if r["tipo"] == "max_horas_por_dia":
         por_dia: dict[str, tuple[int, int]] = {}
         for c in subconjunto:
@@ -389,6 +461,8 @@ def _cumple_minimo(subconjunto: list[dict], r: dict) -> bool:
     """True si el horario COMPLETO satisface la cota mínima r (no aplica a parciales)."""
     if r["tipo"] == "min_creditos":
         return _total_creditos(subconjunto) >= r["creditos"]
+    if r["tipo"] == "min_materias":
+        return _n_materias(subconjunto) >= r["materias"]
     raise ValueError(f"{r['tipo']} no es una restricción de mínimo.")
 
 
@@ -420,6 +494,8 @@ def _coincide_requisito(clase: dict, r: dict) -> bool:
 def _bono_blanda(clase: dict, r: dict) -> float:
     """Puntos que una preferencia blanda suma (o resta) a una sección."""
     puntos = r["peso"] * ESCALA_PREFERENCIA
+    if r["tipo"] == "preferir_num_materias":
+        return 0.0  # global: se evalúa sobre el horario completo (_ajuste_materias)
     if r["tipo"] == "preferir_hora":
         if not _tiene_horario(clase):
             return 0.0
@@ -442,7 +518,15 @@ def _violaciones(elegidas: list[dict], blandas: list[dict] | None) -> list[dict]
     for r in blandas or []:
         puntos = r["peso"] * ESCALA_PREFERENCIA
         texto = describir_restriccion(r)
-        if r["tipo"] in ("incluir_materia", "incluir_profesor"):
+        if r["tipo"] == "preferir_num_materias":
+            n_mat = _n_materias(elegidas)
+            if n_mat != r["cantidad"]:
+                resultado.append({
+                    "restriccion": texto, "nrc": None, "materia": None,
+                    "materias_en_horario": n_mat,
+                    "costo": round(_puntos_desvio(r) * abs(n_mat - r["cantidad"]), 2),
+                })
+        elif r["tipo"] in ("incluir_materia", "incluir_profesor"):
             if not any(_coincide_requisito(c, r) for c in elegidas):
                 resultado.append({
                     "restriccion": texto, "nrc": None,
@@ -522,6 +606,29 @@ def _valor(clase: dict, blandas: list[dict] | None = None) -> float:
     return valor_clase(clase) + sum(_bono_blanda(clase, r) for r in blandas or [])
 
 
+def _puntos_desvio(r: dict) -> float:
+    return r["peso"] * ESCALA_PREFERENCIA * FACTOR_DESVIO_MATERIAS
+
+
+def _ajuste_materias(n: int, blandas: list[dict] | None) -> float:
+    """Término global del valor: penaliza |n - cantidad ideal| por cada preferencia."""
+    return -sum(
+        _puntos_desvio(r) * abs(n - r["cantidad"])
+        for r in blandas or [] if r["tipo"] == "preferir_num_materias"
+    )
+
+
+def _delta_materias(n: int, blandas: list[dict] | None) -> float:
+    """Cambio del término global al pasar de n a n + 1 materias."""
+    return _ajuste_materias(n + 1, blandas) - _ajuste_materias(n, blandas)
+
+
+def _max_ganancia_materias(n: int, posibles: int, blandas: list[dict] | None) -> float:
+    """Cota: mayor mejora del término global agregando entre 0 y 'posibles' materias."""
+    base = _ajuste_materias(n, blandas)
+    return max(_ajuste_materias(n + j, blandas) - base for j in range(posibles + 1))
+
+
 def _es_factible(
     subconjunto: list[dict],
     plan: list[dict],
@@ -547,12 +654,15 @@ def _resultado(
     blandas: list[dict] | None = None,
 ) -> dict:
     base = sum(valor_clase(c) for c in elegidas)
-    total = sum(_valor(c, blandas) for c in elegidas)
+    total = sum(_valor(c, blandas) for c in elegidas) + _ajuste_materias(
+        _n_materias(elegidas), blandas
+    )
     violaciones = _violaciones(elegidas, blandas)
     return {
         "estrategia": estrategia,
         "nrcs": [c["nrc"] for c in elegidas],
         "materias": [c["materia"] for c in elegidas],
+        "num_materias": _n_materias(elegidas),
         "valor_total": round(total, 2),
         "valor_base": round(base, 2),
         "valor_preferencias": round(total - base, 2),
@@ -588,7 +698,9 @@ def horario_fuerza_bruta(
         evaluaciones += 1
         if not _es_factible(subconjunto, plan, requisitos, minimos):
             continue
-        valor = sum(_valor(c, blandas) for c in subconjunto)
+        valor = sum(_valor(c, blandas) for c in subconjunto) + _ajuste_materias(
+            len(subconjunto), blandas
+        )
         if valor > mejor_valor:
             mejor_valor = valor
             mejor = subconjunto
@@ -648,7 +760,7 @@ def horario_voraz(
         if clase in elegidas:
             continue
         evaluaciones += 1
-        if _valor(clase, blandas) <= 0:
+        if _valor(clase, blandas) + _delta_materias(len(elegidas), blandas) <= 0:
             continue
         if not _puede_agregar(clase, elegidas, plan):
             continue
@@ -717,7 +829,10 @@ def horario_backtracking(
     )
     valores = [_valor(c, blandas) for c in ordenadas]
     # Con requisitos o mínimos, una sección de valor <= 0 puede ser necesaria.
-    exigen_negativas = bool(requisitos or minimos)
+    exigen_negativas = bool(
+        requisitos or minimos
+        or any(r["tipo"] == "preferir_num_materias" for r in blandas or [])
+    )
     est = {
         "nodos": 0,
         "podas_factibilidad": 0,
@@ -744,18 +859,24 @@ def horario_backtracking(
                 c = ordenadas[j]
                 por_clave[c["clave"]] = max(por_clave.get(c["clave"], 0), c["creditos"])
             posibles = creditos + sum(por_clave.values())
-            if any(posibles < r["creditos"] for r in minimos):
-                return False
+            for r in minimos:
+                if r["tipo"] == "min_creditos" and posibles < r["creditos"]:
+                    return False
+                if r["tipo"] == "min_materias" and len(elegidas) + len(por_clave) < r["materias"]:
+                    return False
         return True
 
-    def cota(valor: float, viables: list[int]) -> float:
+    def cota(valor: float, viables: list[int], n_elegidas: int) -> float:
         """Cota superior: a lo más una sección por materia, solo valores positivos."""
         mejor_por_clave: dict[str, float] = {}
         for j in viables:
             v = valores[j]
             if v > mejor_por_clave.get(ordenadas[j]["clave"], 0.0):
                 mejor_por_clave[ordenadas[j]["clave"]] = v
-        return valor + sum(mejor_por_clave.values())
+        return (
+            valor + sum(mejor_por_clave.values())
+            + _max_ganancia_materias(n_elegidas, len(mejor_por_clave), blandas)
+        )
 
     def explorar(elegidas: list[dict], valor: float, creditos: int, viables: list[int]) -> None:
         est["nodos"] += 1
@@ -767,7 +888,7 @@ def horario_backtracking(
         if not alcanzable(elegidas, creditos, viables):
             est["podas_factibilidad"] += 1
             return
-        if poda_cota and cota(valor, viables) <= est["mejor_valor"]:
+        if poda_cota and cota(valor, viables, len(elegidas)) <= est["mejor_valor"]:
             est["podas_cota"] += 1
             return
         for pos, j in enumerate(viables):
@@ -779,13 +900,18 @@ def horario_backtracking(
             resto = viables[pos + 1:]
             siguientes = [k for k in resto if _puede_agregar(ordenadas[k], nuevas, plan)]
             est["podas_factibilidad"] += len(resto) - len(siguientes)
-            explorar(nuevas, valor + valores[j], creditos + clase["creditos"], siguientes)
+            explorar(
+                nuevas,
+                valor + valores[j] + _delta_materias(len(elegidas), blandas),
+                creditos + clase["creditos"],
+                siguientes,
+            )
 
     inicial = [j for j in range(len(ordenadas)) if _puede_agregar(ordenadas[j], [], plan)]
     est["podas_factibilidad"] += len(ordenadas) - len(inicial)
     completo = True
     try:
-        explorar([], 0.0, 0, inicial)
+        explorar([], _ajuste_materias(0, blandas), 0, inicial)
     except _LimiteNodos:
         completo = False
 
@@ -861,8 +987,8 @@ def resolver(
             "qué restricción eliminó más NRC y considera relajarla. Si hay requisitos "
             "('incluir_materia' o 'incluir_profesor' duras), revisa 'requisitos': puede que ninguna sección "
             "haya sobrevivido a los filtros o que no quepa con el resto del horario."
-            " Si usaste 'min_creditos', puede que las secciones disponibles no "
-            "alcancen ese mínimo sin conflictos."
+            " Si usaste 'min_creditos' o 'min_materias', puede que las secciones "
+            "disponibles no alcancen ese mínimo sin conflictos."
         )
     return resultado
 
@@ -904,6 +1030,10 @@ def armar_horario(
     Con dureza "blanda" una restricción nunca descarta nada: solo suma o resta puntos
     según 'peso' (0 a 1, por omisión 0.5). 'incluir_materia' con dureza "dura" obliga a
     que el horario tenga esa materia ('requisitos' indica cuántas secciones sobreviven).
+    NÚMERO DE MATERIAS: 'min_materias' y 'max_materias' son duras (cota inferior y tope);
+    'preferir_num_materias' es blanda y fija la cantidad ideal ('cantidad', por omisión
+    6): cada materia de más o de menos resta puntos según 'importancia'. 'num_materias'
+    en la respuesta dice cuántas quedaron.
     PROFESORES: 'excluir_profesor' e 'incluir_profesor' aceptan dureza "dura" o "blanda".
     Dura: excluir descarta sus NRC; incluir exige al menos una sección de ese profesor.
     Blanda: excluir penaliza y incluir bonifica sus NRC, según 'importancia'. Excluir e
