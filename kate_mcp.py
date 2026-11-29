@@ -3,6 +3,7 @@ from itertools import combinations
 from mcp.server.mcpserver import MCPServer
 
 from clases_stub import CLASES_STUB
+from malla_stub import SEMESTRE_POR_CLAVE
 
 mcp = MCPServer("Mi servidor")
 
@@ -18,6 +19,10 @@ ESTRELLAS_DEFAULT = 3.0
 
 # Máximo de combinaciones que la fuerza bruta acepta (2^n crece muy rápido).
 MAX_N_FUERZA_BRUTA = 25
+
+# Semestres válidos de la malla: 1-9 regulares, 10 = optativas (ver malla_stub.py).
+SEMESTRES_VALIDOS = set(range(1, 11))
+TIPOS_SEMESTRE = ("incluir_semestre", "excluir_semestre", "preferir_semestre")
 
 # Códigos de día usados en el catálogo (M = martes, I = miércoles).
 DIAS_VALIDOS = {"L", "M", "I", "J", "V", "S"}
@@ -80,6 +85,34 @@ def _norm(texto: str) -> str:
     """Minúsculas y sin acentos, para comparar texto del usuario con el catálogo."""
     sin_acentos = unicodedata.normalize("NFD", texto)
     return "".join(c for c in sin_acentos if unicodedata.category(c) != "Mn").lower()
+
+
+def _semestre(clase: dict) -> int | None:
+    """Semestre de la materia según la malla; None si la clave no está en la malla."""
+    return SEMESTRE_POR_CLAVE.get(clase["clave"])
+
+
+def _validar_semestres(tipo: str, r: dict) -> list[int]:
+    """Exige y valida el semestre. Si falta, el error le pide a Claude preguntarlo."""
+    bruto = r.get("semestres", r.get("semestre"))
+    if bruto is None or bruto == [] or bruto == "":
+        raise ValueError(
+            f"{tipo}: falta el semestre. NO lo supongas ni lo inventes: pregunta al "
+            "usuario de qué semestre(s) se trata (1 a 9; 10 = optativas) y vuelve a "
+            "llamar con 'semestres'."
+        )
+    if isinstance(bruto, (int, str)):
+        bruto = [bruto]
+    valores: set[int] = set()
+    for x in bruto:
+        try:
+            v = int(str(x).strip())
+        except ValueError:
+            raise ValueError(f"{tipo}: semestre inválido {x!r}; usa enteros del 1 al 10.") from None
+        if v not in SEMESTRES_VALIDOS:
+            raise ValueError(f"{tipo}: semestre {v} fuera de rango; usa 1 a 9 (10 = optativas).")
+        valores.add(v)
+    return sorted(valores)
 
 
 # ---------------------------------------------------------------------------
@@ -238,6 +271,41 @@ TIPOS_RESTRICCION: dict[str, dict] = {
             "tolerancia_min": 20,
         },
     },
+    "incluir_semestre": {
+        "categoria": "filtro",
+        "dureza_permitida": ["dura"],
+        "descripcion": (
+            "Solo conserva NRC de materias de los semestres dados (según la malla; "
+            "10 = optativas). Las materias que no están en la malla se descartan. "
+            "OBLIGATORIO saber el semestre: si el usuario no lo dijo, pregúntaselo."
+        ),
+        "campos": {"semestres": "lista de enteros 1-10"},
+        "ejemplo": {"tipo": "incluir_semestre", "dureza": "dura", "semestres": [3, 4]},
+    },
+    "excluir_semestre": {
+        "categoria": "filtro",
+        "dureza_permitida": ["dura"],
+        "descripcion": (
+            "Descarta NRC de materias de los semestres dados (según la malla; "
+            "10 = optativas). OBLIGATORIO saber el semestre: si el usuario no lo dijo, "
+            "pregúntaselo."
+        ),
+        "campos": {"semestres": "lista de enteros 1-10"},
+        "ejemplo": {"tipo": "excluir_semestre", "dureza": "dura", "semestres": [1]},
+    },
+    "preferir_semestre": {
+        "categoria": "preferencia",
+        "dureza_permitida": ["blanda"],
+        "descripcion": (
+            "Favorece las secciones de materias de los semestres dados (nunca descarta "
+            "nada). OBLIGATORIO saber el semestre: si el usuario no lo dijo, pregúntaselo."
+        ),
+        "campos": {"semestres": "lista de enteros 1-10"},
+        "ejemplo": {
+            "tipo": "preferir_semestre", "dureza": "blanda", "semestres": [5],
+            "importancia": "fuerte",
+        },
+    },
     "preferir_hora": {
         "categoria": "preferencia",
         "dureza_permitida": ["blanda"],
@@ -280,7 +348,11 @@ def validar_restricciones(restricciones: list[dict] | None) -> list[dict]:
             raise ValueError(
                 f"{tipo}: dureza {dureza!r} no permitida; usa una de {permitidas}."
             )
-        faltantes = [c for c in TIPOS_RESTRICCION[tipo]["campos"] if c not in r]
+        semestres = _validar_semestres(tipo, r) if tipo in TIPOS_SEMESTRE else None
+        faltantes = [
+            c for c in TIPOS_RESTRICCION[tipo]["campos"]
+            if c not in r and tipo not in TIPOS_SEMESTRE
+        ]
         if faltantes:
             raise ValueError(f"{tipo}: faltan los campos {faltantes}.")
 
@@ -344,6 +416,8 @@ def validar_restricciones(restricciones: list[dict] | None) -> list[dict]:
             if tolerancia < 0:
                 raise ValueError("minimizar_huecos: 'tolerancia_min' no puede ser negativa.")
             n["tolerancia_min"] = tolerancia
+        elif tipo in TIPOS_SEMESTRE:
+            n["semestres"] = semestres
         elif tipo == "preferir_hora":
             _a_minutos(r["hora"])  # lanza ValueError si el formato es inválido
             n["hora"] = r["hora"]
@@ -370,6 +444,18 @@ def validar_restricciones(restricciones: list[dict] | None) -> list[dict]:
                 "una restricción dura no tiene niveles."
             )
         normalizadas.append(n)
+    sem_inc = [n for n in normalizadas if n["tipo"] == "incluir_semestre"]
+    if len(sem_inc) > 1:
+        raise ValueError(
+            "Hay más de un 'incluir_semestre': júntalos en una sola restricción con "
+            "la lista completa en 'semestres'."
+        )
+    sem_exc = {x for n in normalizadas if n["tipo"] == "excluir_semestre" for x in n["semestres"]}
+    if sem_inc and set(sem_inc[0]["semestres"]) <= sem_exc:
+        raise ValueError(
+            "Contradicción: todos los semestres de 'incluir_semestre' están en "
+            "'excluir_semestre'."
+        )
     duras_inc = [_norm(n["profesor"]) for n in normalizadas
                  if n["tipo"] == "incluir_profesor" and n["dureza"] == "dura"]
     duras_exc = [_norm(n["profesor"]) for n in normalizadas
@@ -432,6 +518,12 @@ def _describir_base(r: dict) -> str:
         return f"incluir la materia '{r['materia']}'"
     if t == "incluir_profesor":
         return f"incluir al menos una sección del profesor '{r['profesor']}'"
+    if t in TIPOS_SEMESTRE:
+        lista = ", ".join("optativas" if x == 10 else str(x) for x in r["semestres"])
+        verbo = {"incluir_semestre": "solo materias de los semestres",
+                 "excluir_semestre": "sin materias de los semestres",
+                 "preferir_semestre": "preferir materias de los semestres"}[t]
+        return f"{verbo} {lista}"
     if t == "preferir_hora":
         return f"preferir clases cerca de las {r['hora']}"
     return t
@@ -458,6 +550,10 @@ def _cumple_filtro(clase: dict, r: dict) -> bool:
         return not set(clase["dias"]) & set(r["dias"])
     if t == "excluir_edificio":
         return _norm(clase["edificio"] or "") != _norm(r["edificio"])
+    if t == "incluir_semestre":
+        return _semestre(clase) in r["semestres"]
+    if t == "excluir_semestre":
+        return _semestre(clase) not in r["semestres"]
     if t == "ventana_libre":
         if not set(clase["dias"]) & set(r["dias"]):
             return True
@@ -542,6 +638,8 @@ def _bono_blanda(clase: dict, r: dict) -> float:
         return puntos * max(0.0, 1 - distancia / DIST_MAX_MIN)
     if r["tipo"] in ("incluir_materia", "incluir_profesor"):
         return puntos if _coincide_requisito(clase, r) else 0.0
+    if r["tipo"] == "preferir_semestre":
+        return puntos if _semestre(clase) in r["semestres"] else 0.0
     # Filtro blando: penaliza a la sección que lo incumple, sin descartarla.
     return 0.0 if _cumple_filtro(clase, r) else -puntos
 
@@ -578,6 +676,13 @@ def _violaciones(elegidas: list[dict], blandas: list[dict] | None) -> list[dict]
                     "materia": r.get("materia"), "profesor": r.get("profesor"),
                     "costo": round(puntos, 2),
                 })
+        elif r["tipo"] == "preferir_semestre":
+            for c in elegidas:
+                if _bono_blanda(c, r) == 0.0:
+                    resultado.append({
+                        "restriccion": texto, "nrc": c["nrc"], "materia": c["materia"],
+                        "semestre": _semestre(c), "costo": round(puntos, 2),
+                    })
         elif r["tipo"] == "preferir_hora":
             for c in elegidas:
                 bono = _bono_blanda(c, r)
@@ -1082,6 +1187,7 @@ def resolver(
         for r in requisitos
     }
 
+    sin_semestre = sorted({c["clave"] for c in candidatas if _semestre(c) is None})
     candidatas, diagnostico = aplicar_filtros(candidatas, reglas)
     plan = [r for r in reglas if _clase(r) == "plan"]
     minimos = [r for r in reglas if _clase(r) == "minimo"]
@@ -1094,6 +1200,8 @@ def resolver(
     resultado["candidatas_iniciales"] = n_inicial
     resultado["candidatas_tras_filtros"] = len(candidatas)
     resultado["descartados_por_filtro"] = diagnostico
+    if any(r["tipo"] in TIPOS_SEMESTRE for r in reglas):
+        resultado["claves_sin_semestre_en_malla"] = sin_semestre
     resultado["requisitos"] = {
         describir_restriccion(r): {
             "secciones_antes_de_filtros": antes[describir_restriccion(r)],
@@ -1161,6 +1269,9 @@ def armar_horario(
     'violaciones' (con "dia") dicen cuánto hueco quedó. Envía 'minimizar_huecos' solo para
     cambiar su importancia o tolerancia ("odio los huecos" => fuerte). Si el usuario dice
     que no le importan, pasa penalizar_huecos=false.
+    SEMESTRE: 'incluir_semestre' y 'excluir_semestre' (duras) filtran por semestre de la
+    malla; 'preferir_semestre' (blanda) lo favorece. Todas exigen 'semestres' (lista, 1-9;
+    10 = optativas). Si el usuario no dijo el semestre, PREGÚNTALO: no lo supongas.
     PROFESORES: 'excluir_profesor' e 'incluir_profesor' aceptan dureza "dura" o "blanda".
     Dura: excluir descarta sus NRC; incluir exige al menos una sección de ese profesor.
     Blanda: excluir penaliza y incluir bonifica sus NRC, según 'importancia'. Excluir e
