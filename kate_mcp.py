@@ -1,5 +1,7 @@
+import json
 import unicodedata
 from itertools import combinations
+from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 
 from clases_stub import CLASES_STUB
@@ -7,15 +9,17 @@ from malla_stub import SEMESTRE_POR_CLAVE
 
 mcp = MCPServer("Mi servidor")
 
-# Calificación (estrellas 1-5) de cada profesor, tipo SIIAPP (stub inventado).
-ESTRELLAS_STUB: dict[str, float] = {
-    "Dr. Alejandro Ramírez Torres": 4.5,
-    "Mtra. Laura Gómez Hernández": 3.8,
-    "Dr. Carlos Medina Ortega": 2.9,
-    "Mtro. Ricardo Salazar Núñez": 4.2,
-    "Dra. Patricia Vázquez Luna": 3.5,
-}
-ESTRELLAS_DEFAULT = 3.0
+# Calificaciones de profesores: reseñas reales (escala 0-10 y número de reseñas) en
+# web/app/resenas.json. Se agrupan por profesor y se suavizan hacia la media global
+# con RESENAS_PRIOR reseñas "virtuales", para que 10.0 con 2 reseñas no pese como
+# 9.8 con 18. Un profesor sin calificación vale la media (efecto neutro).
+RESENAS_PATH = Path(__file__).resolve().parent / "web" / "app" / "resenas.json"
+CALIFICACION_MAX = 10.0
+RESENAS_PRIOR = 3
+CALIFICACION_MEDIA_RESPALDO = 7.0  # solo si no se puede leer resenas.json
+# Distancia (en puntos de calificación) a la media a partir de la cual
+# "preferir_profesores_calificados" da su bonificación o penalización completa.
+CALIFICACION_RANGO_PREFERENCIA = 2.5
 
 # Máximo de combinaciones que la fuerza bruta acepta (2^n crece muy rápido).
 MAX_N_FUERZA_BRUTA = 25
@@ -85,6 +89,50 @@ def _norm(texto: str) -> str:
     """Minúsculas y sin acentos, para comparar texto del usuario con el catálogo."""
     sin_acentos = unicodedata.normalize("NFD", texto)
     return "".join(c for c in sin_acentos if unicodedata.category(c) != "Mn").lower()
+
+
+def _cargar_calificaciones(ruta: Path = RESENAS_PATH) -> tuple[dict[str, float], float]:
+    """Lee resenas.json -> ({profesor normalizado: calificación 0-10 suavizada}, media global).
+
+    Cada entrada del archivo es una (materia, profesor); un profesor puede tener varias,
+    así que se promedian ponderadas por su número de reseñas ('res'). Las entradas sin
+    calificación ('mp') se ignoran. Si el archivo falta o está dañado, no hay calificaciones
+    y todos los profesores valen lo mismo (la media de respaldo).
+    """
+    try:
+        with open(ruta, encoding="utf-8") as f:
+            entradas = json.load(f)
+    except (OSError, ValueError):
+        return {}, CALIFICACION_MEDIA_RESPALDO
+    sumas: dict[str, list[float]] = {}  # profesor -> [suma(cal * res), suma(res)]
+    for e in entradas:
+        mp = e.get("mp")
+        if not mp or not mp.get("res"):
+            continue
+        acum = sumas.setdefault(_norm(e["k"]), [0.0, 0.0])
+        acum[0] += float(mp["cal"]) * mp["res"]
+        acum[1] += mp["res"]
+    total = sum(res for _, res in sumas.values())
+    if not total:
+        return {}, CALIFICACION_MEDIA_RESPALDO
+    media = sum(suma for suma, _ in sumas.values()) / total
+    return {
+        prof: (suma + RESENAS_PRIOR * media) / (res + RESENAS_PRIOR)
+        for prof, (suma, res) in sumas.items()
+    }, media
+
+
+CALIFICACIONES, CALIFICACION_MEDIA = _cargar_calificaciones()
+
+
+def calificacion_clase(clase: dict) -> float | None:
+    """Calificación 0-10 del profesor de la sección (None si no hay reseñas).
+
+    Si la sección la imparten varios profesores se promedian los que tienen calificación.
+    """
+    profesores = clase.get("profesores") or [clase["profesor"]]
+    valores = [CALIFICACIONES[_norm(p)] for p in profesores if _norm(p) in CALIFICACIONES]
+    return sum(valores) / len(valores) if valores else None
 
 
 def _semestre(clase: dict) -> int | None:
@@ -306,6 +354,21 @@ TIPOS_RESTRICCION: dict[str, dict] = {
             "importancia": "fuerte",
         },
     },
+    "preferir_profesores_calificados": {
+        "categoria": "preferencia",
+        "dureza_permitida": ["blanda"],
+        "descripcion": (
+            "Favorece las secciones de profesores mejor calificados según las reseñas "
+            "(escala 0-10) y penaliza a los peor calificados, respecto a la media. Los "
+            "profesores sin reseñas quedan neutros. Nunca descarta nada: para evitar a "
+            "un profesor concreto usa excluir_profesor."
+        ),
+        "campos": {},
+        "ejemplo": {
+            "tipo": "preferir_profesores_calificados", "dureza": "blanda",
+            "importancia": "fuerte",
+        },
+    },
     "preferir_hora": {
         "categoria": "preferencia",
         "dureza_permitida": ["blanda"],
@@ -524,6 +587,8 @@ def _describir_base(r: dict) -> str:
                  "excluir_semestre": "sin materias de los semestres",
                  "preferir_semestre": "preferir materias de los semestres"}[t]
         return f"{verbo} {lista}"
+    if t == "preferir_profesores_calificados":
+        return "preferir profesores mejor calificados (reseñas)"
     if t == "preferir_hora":
         return f"preferir clases cerca de las {r['hora']}"
     return t
@@ -640,6 +705,12 @@ def _bono_blanda(clase: dict, r: dict) -> float:
         return puntos if _coincide_requisito(clase, r) else 0.0
     if r["tipo"] == "preferir_semestre":
         return puntos if _semestre(clase) in r["semestres"] else 0.0
+    if r["tipo"] == "preferir_profesores_calificados":
+        cal = calificacion_clase(clase)
+        if cal is None:
+            return 0.0
+        relativa = (cal - CALIFICACION_MEDIA) / CALIFICACION_RANGO_PREFERENCIA
+        return puntos * max(-1.0, min(1.0, relativa))
     # Filtro blando: penaliza a la sección que lo incumple, sin descartarla.
     return 0.0 if _cumple_filtro(clase, r) else -puntos
 
@@ -676,6 +747,16 @@ def _violaciones(elegidas: list[dict], blandas: list[dict] | None) -> list[dict]
                     "materia": r.get("materia"), "profesor": r.get("profesor"),
                     "costo": round(puntos, 2),
                 })
+        elif r["tipo"] == "preferir_profesores_calificados":
+            for c in elegidas:
+                bono = _bono_blanda(c, r)
+                if bono < 0:
+                    resultado.append({
+                        "restriccion": texto, "nrc": c["nrc"], "materia": c["materia"],
+                        "profesor": c["profesor"],
+                        "calificacion": round(calificacion_clase(c), 1),
+                        "costo": round(puntos - bono, 2),
+                    })
         elif r["tipo"] == "preferir_semestre":
             for c in elegidas:
                 if _bono_blanda(c, r) == 0.0:
@@ -742,10 +823,12 @@ def hay_conflicto(a: dict, b: dict) -> bool:
 def valor_clase(clase: dict) -> float:
     """Función de valor ARBITRARIA (ajustable) de una sección.
 
-    valor = 2 * créditos + 4 * estrellas del profesor
-            + 3 si hay lugares disponibles, -50 si el grupo está lleno.
+    valor = 2 * créditos + 4 * estrellas del profesor (calificación 0-10 de las reseñas
+            entre 2; la media si no tiene) + 3 si hay lugares disponibles, -50 si el
+            grupo está lleno.
     """
-    estrellas = ESTRELLAS_STUB.get(clase["profesor"], ESTRELLAS_DEFAULT)
+    cal = calificacion_clase(clase)
+    estrellas = (CALIFICACION_MEDIA if cal is None else cal) / 2
     valor = 2 * clase["creditos"] + 4 * estrellas
     valor += 3 if clase["disponibles"] > 0 else -50
     return valor
@@ -1276,6 +1359,9 @@ def armar_horario(
     Dura: excluir descarta sus NRC; incluir exige al menos una sección de ese profesor.
     Blanda: excluir penaliza y incluir bonifica sus NRC, según 'importancia'. Excluir e
     incluir duras sobre el mismo profesor se rechazan por contradictorias.
+    CALIDAD DE PROFESORES: 'preferir_profesores_calificados' (solo blanda) favorece a los
+    profesores mejor calificados según las reseñas (0-10) y penaliza a los peor calificados;
+    'violaciones' lista las secciones con profesor bajo la media y su 'calificacion'.
     TONO DEL USUARIO: la dureza la decide el CONTENIDO ("no puedo", "nunca", una razón
     concreta como trabajo o transporte => "dura"); la importancia de una restricción
     "blanda" la decide el TONO, con el campo 'importancia': "ligera" ("si se puede",

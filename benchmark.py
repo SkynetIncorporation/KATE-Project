@@ -35,7 +35,7 @@ def generar_instancia(n: int, semilla: int, n_materias: int | None = None) -> li
     profesores = [f"Prof. {i}" for i in range(max(3, n // 2))]
     for p in profesores:
         # Calificación inventada y reproducible por semilla.
-        kate_mcp.ESTRELLAS_STUB.setdefault(p, round(rng.uniform(1.5, 5.0), 1))
+        kate_mcp.CALIFICACIONES.setdefault(kate_mcp._norm(p), round(rng.uniform(3.0, 10.0), 1))
 
     clases = []
     for i in range(n):
