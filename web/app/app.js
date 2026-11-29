@@ -2,9 +2,25 @@ const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 const estrellas = e => "★".repeat(Math.round(e)) + "☆".repeat(5 - Math.round(e));
 
-/* Calificaciones de SIIAPP: nombre del profesor, tal como sale en el catálogo -> estrellas.
-   Por ahora está vacío. Ej.: {"VERA SORIA, FRANCISCO": 4.5} */
-const ESTRELLAS = {};
+/* Calificación de cada profesor, calculada con las reseñas de resenas.json (campo "mp":
+   cal 0-10 y número de reseñas "res"). Es el mismo cálculo que kate_mcp.py: promedio por
+   profesor ponderado por reseñas, suavizado hacia la media global con RESENAS_PRIOR reseñas
+   virtuales. Se muestra en estrellas (0-10 -> 0-5). */
+const RESENAS_PRIOR = 3;
+const CALIF = new Map();                                  // nombre normalizado -> {cal, res}
+function calculaCalificaciones() {
+  const por = new Map();                                  // nombre -> [suma(cal*res), suma(res)]
+  RESENAS.forEach(r => {
+    if (!r.mp || !r.mp.res) return;
+    const a = por.get(norm(r.k)) || [0, 0];
+    a[0] += r.mp.cal * r.mp.res; a[1] += r.mp.res; por.set(norm(r.k), a);
+  });
+  const total = [...por.values()].reduce((t, a) => t + a[1], 0);
+  if (!total) return;
+  const media = [...por.values()].reduce((t, a) => t + a[0], 0) / total;
+  por.forEach((a, n) => CALIF.set(n, {cal: (a[0] + RESENAS_PRIOR * media) / (a[1] + RESENAS_PRIOR), res: a[1]}));
+}
+const estrellasDe = n => { const c = CALIF.get(norm(n)); return c ? c.cal / 2 : null; };
 
 /* Catálogo real (catalogo.json) y reseñas de estudiantes (resenas.json) */
 let CATALOGO = [];
@@ -14,6 +30,7 @@ const cargado = Promise.all([
   fetch("catalogo.json").then(r => r.json()).then(d => { CATALOGO = d; }).catch(() => {}),
   fetch("resenas.json").then(r => r.json()).then(d => {
     RESENAS = d; d.forEach(r => POR.set(r.k, [...(POR.get(r.k) || []), r]));
+    calculaCalificaciones();
   }).catch(() => {})   // si el archivo no existe, la página funciona sin reseñas
 ]);
 
@@ -154,7 +171,7 @@ function pintaRanking() {
     const o = m.get(n) || {n, materias: new Set(), sec: 0};
     o.materias.add(c.materia); o.sec++; m.set(n, o);
   }));
-  const e = p => ESTRELLAS[p.n], rv = p => resenasDe(p.n).length;
+  const e = p => estrellasDe(p.n), rv = p => resenasDe(p.n).length;
   const l = [...m.values()].filter(p => !q || [...p.materias].some(x => x.toLowerCase().includes(q)))
     .sort((a, b) => e(a) == null || e(b) == null
       ? (e(a) == null) - (e(b) == null) || rv(b) - rv(a) || a.n.localeCompare(b.n)
@@ -162,7 +179,7 @@ function pintaRanking() {
   $("r-lista").innerHTML = l.length ? l.map(p => {
     const ms = [...p.materias], rs = resenasDe(p.n);
     return `<tr><td>${esc(p.n)}</td><td>${esc(ms.slice(0, 3).join(", "))}${ms.length > 3 ? ` (+${ms.length - 3})` : ""}</td>
-      <td>${p.sec}</td><td>${e(p) != null ? `<span class="estrellas">${estrellas(e(p))}</span> ${e(p).toFixed(1)}` : "Sin calificación"}</td>
+      <td>${p.sec}</td><td>${e(p) != null ? `<span class="estrellas">${estrellas(e(p))}</span> ${e(p).toFixed(1)} <small>(${CALIF.get(norm(p.n)).res} reseñas)</small>` : "Sin calificación"}</td>
       <td>${rs.length ? `<button class="btn" type="button" data-acerca>Acerca del profesor (${rs.length})</button>` : "Sin reseñas"}</td></tr>
       ${rs.length ? `<tr class="acerca" hidden><td colspan="5">${rs.map(r =>
         `<p><strong>${esc(nombreMateria(r.c))}</strong> (${r.c})<br>${esc(r.t)}</p>`).join("")}
