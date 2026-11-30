@@ -5,13 +5,12 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import kate_mcp as k
-from clases_stub import CLASES_STUB
 
 PREF = {"tipo": "preferir_profesores_calificados", "dureza": "blanda", "importancia": "fuerte"}
 
 
 def _con_cal():
-    return [c for c in CLASES_STUB if k.calificacion_clase(c) is not None]
+    return [c for c in k.CLASES if k.calificacion_clase(c) is not None]
 
 
 def _par_misma_materia():
@@ -57,7 +56,7 @@ class Calificaciones(unittest.TestCase):
         malo, bueno = _par_misma_materia()
         self.assertGreater(k._bono_blanda(bueno, regla), 0)
         self.assertLess(k._bono_blanda(malo, regla), 0)
-        sin_cal = next(c for c in CLASES_STUB if k.calificacion_clase(c) is None)
+        sin_cal = next(c for c in k.CLASES if k.calificacion_clase(c) is None)
         self.assertEqual(k._bono_blanda(sin_cal, regla), 0.0)
 
     def test_prefiere_la_seccion_del_mejor_profesor(self):

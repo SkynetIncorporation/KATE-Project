@@ -5,9 +5,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import kate_mcp as k
-from clases_stub import CLASES_STUB
 
-SUBCONJUNTO = [c["nrc"] for c in CLASES_STUB if k._tiene_horario(c)][:12]
+SUBCONJUNTO = [c["nrc"] for c in k.CLASES if k._tiene_horario(c)][:12]
 
 
 def _clase(hora, dias=("L",)):
