@@ -4,10 +4,29 @@ from itertools import combinations
 from pathlib import Path
 from mcp.server.mcpserver import MCPServer
 
-from clases_stub import CLASES_STUB
 from malla_stub import SEMESTRE_POR_CLAVE
 
 mcp = MCPServer("Mi servidor")
+
+# Oferta académica real del CUCEI (SIIAU): web/app/catalogo.json, que genera
+# scripts/importar_siiau.py. Puede traer varios ciclos, pero se usa uno solo.
+CATALOGO_PATH = Path(__file__).resolve().parent / "web" / "app" / "catalogo.json"
+
+
+def ciclo_activo(clases: list[dict]) -> str | None:
+    """El ciclo más reciente que ya publicó horarios (si ninguno, el más reciente)."""
+    con_horario = {c["ciclo"] for c in clases if c.get("hora") and c.get("dias")}
+    return max(con_horario or {c["ciclo"] for c in clases}, default=None)
+
+
+def cargar_catalogo(ruta: Path = CATALOGO_PATH) -> list[dict]:
+    """Clases del ciclo activo de catalogo.json."""
+    clases = json.loads(ruta.read_text(encoding="utf-8"))
+    ciclo = ciclo_activo(clases)
+    return [c for c in clases if c["ciclo"] == ciclo]
+
+
+CLASES: list[dict] = cargar_catalogo()
 
 # Calificaciones de profesores: reseñas reales (escala 0-10 y número de reseñas) en
 # web/app/resenas.json. Se agrupan por profesor y se suavizan hacia la media global
@@ -1261,7 +1280,7 @@ def resolver(
         reglas += validar_restricciones(
             [{"tipo": "minimizar_huecos", "dureza": "blanda", "importancia": "normal"}]
         )
-    candidatas = [c for c in CLASES_STUB if nrcs is None or c["nrc"] in nrcs]
+    candidatas = [c for c in CLASES if nrcs is None or c["nrc"] in nrcs]
     n_inicial = len(candidatas)
     requisitos = [r for r in reglas if _clase(r) == "requisito"]
     blandas = [r for r in reglas if _clase(r) == "blanda"]
@@ -1307,8 +1326,8 @@ def resolver(
 
 @mcp.tool()
 def obtener_clases_disponibles() -> list[dict]:
-    """Retorna todas las clases disponibles (oferta real del CUCEI, ciclo 2026B, de clases_stub.py)."""
-    return CLASES_STUB
+    """Retorna todas las clases disponibles (oferta real del CUCEI, ciclo activo de catalogo.json)."""
+    return CLASES
 
 
 @mcp.tool()

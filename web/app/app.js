@@ -26,8 +26,14 @@ const estrellasDe = n => { const c = CALIF.get(norm(n)); return c ? c.cal / 2 : 
 let CATALOGO = [];
 let RESENAS = [];
 const POR = new Map();
+/* catalogo.json puede traer varios ciclos: se usa el más reciente que ya publicó horarios. */
+function cicloActivo(d) {
+  const conHorario = d.filter(c => c.hora && c.dias.length).map(c => c.ciclo);
+  const ciclo = conHorario.length ? conHorario.sort().pop() : (d[0] || {}).ciclo;
+  return d.filter(c => c.ciclo === ciclo);
+}
 const cargado = Promise.all([
-  fetch("catalogo.json").then(r => r.json()).then(d => { CATALOGO = d; }).catch(() => {}),
+  fetch("catalogo.json").then(r => r.json()).then(d => { CATALOGO = cicloActivo(d); }).catch(() => {}),
   fetch("resenas.json").then(r => r.json()).then(d => {
     RESENAS = d; d.forEach(r => POR.set(r.k, [...(POR.get(r.k) || []), r]));
     calculaCalificaciones();

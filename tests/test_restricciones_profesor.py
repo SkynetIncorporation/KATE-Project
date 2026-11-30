@@ -5,7 +5,6 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import kate_mcp as k
-from clases_stub import CLASES_STUB
 
 PROFE = "LOPEZ"
 
@@ -13,7 +12,7 @@ PROFE = "LOPEZ"
 def _con_profe(resultado):
     return any(
         PROFE.lower() in c["profesor"].lower()
-        for c in CLASES_STUB if c["nrc"] in resultado["nrcs"]
+        for c in k.CLASES if c["nrc"] in resultado["nrcs"]
     )
 
 

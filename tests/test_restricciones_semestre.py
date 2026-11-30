@@ -5,9 +5,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import kate_mcp as k
-from clases_stub import CLASES_STUB
 
-POR_NRC = {c["nrc"]: c for c in CLASES_STUB}
+POR_NRC = {c["nrc"]: c for c in k.CLASES}
 
 
 def _semestres(resultado):

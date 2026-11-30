@@ -5,10 +5,17 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import kate_mcp as k
-from clases_stub import CLASES_STUB
 
-# Subconjunto chico (n=14) para que la fuerza bruta (2^n) sea rápida.
-NRCS = [c["nrc"] for c in CLASES_STUB[:14]]
+# Subconjunto chico (n=14) para que la fuerza bruta (2^n) sea rápida. Se toman a lo más
+# 2 secciones por materia para que haya varias materias (un prefijo del catálogo puede
+# ser casi solo de 3 materias y dejar a la voraz sin solución con min_materias).
+_POR_CLAVE: dict[str, int] = {}
+NRCS = []
+for _c in k.CLASES:
+    if k._tiene_horario(_c) and _POR_CLAVE.get(_c["clave"], 0) < 2:
+        _POR_CLAVE[_c["clave"]] = _POR_CLAVE.get(_c["clave"], 0) + 1
+        NRCS.append(_c["nrc"])
+NRCS = NRCS[:14]
 ESTRATEGIAS = ("fuerza_bruta", "voraz", "backtracking", "backtracking_sin_cota")
 
 

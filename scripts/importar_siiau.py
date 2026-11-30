@@ -1,14 +1,20 @@
-"""Convierte la "Consulta de Oferta Académica" del SIIAU (HTML) en clases_stub.py.
+"""Convierte la "Consulta de Oferta Académica" del SIIAU (HTML) en web/app/catalogo.json.
 
-Uso:
-    python scripts/importar_siiau.py pagina1.html [pagina2.html ...] -o clases_stub.py
+Uso (desde la raíz del repo):
+    python scripts/importar_siiau.py pagina1.html [pagina2.html ...] [-o web/app/catalogo.json]
 
 El SIIAU entrega 500 filas por página ("500 Próximos"): pasa todas las páginas
-guardadas y se combinan sin duplicar NRC.
+guardadas y se combinan sin duplicar NRC. Sirven tanto el HTML original del SIIAU
+como el que guarda el navegador con "Guardar como" (etiquetas en minúsculas, <tbody>,
+codificación windows-1252).
 
-Las llaves de cada clase son las del CLASES_STUB original de kate_mcp.py:
-ciclo, nrc, clave, materia, seccion, creditos, cupo, disponibles, dias, hora,
-edificio, aula, periodo, profesor. Se agregan: profesores, multihorario, sesiones.
+catalogo.json guarda uno o varios ciclos. Al importar, los NRC de cada ciclo
+presente en las páginas reemplazan a los que ya había de ese ciclo; los demás
+ciclos se conservan tal cual. Los consumidores (kate_mcp.py y la web) usan un solo
+ciclo: el más reciente que ya publicó horarios.
+
+Llaves de cada clase (CAMPOS): ciclo, nrc, clave, materia, seccion, creditos, cupo,
+disponibles, dias, hora, edificio, aula, profesor, profesores.
 
 Un NRC puede tener varias sesiones (días/horas/aulas distintos), pero las llaves
 planas solo admiten una franja, así que se resumen así:
@@ -16,17 +22,36 @@ planas solo admiten una franja, así que se resumen así:
   - hora:    envolvente (primera entrada - última salida) de todas las sesiones;
              es conservadora: nunca oculta un traslape real.
   - edificio / aula: los de la primera sesión.
-  - sesiones: el detalle exacto; multihorario=True cuando las horas difieren.
-Los NRC sin horario publicado (p. ej. cursos virtuales) quedan con dias=[] y
-hora/edificio/aula/periodo=None.
+Los NRC sin horario publicado (p. ej. cursos virtuales, o un ciclo cuyos horarios
+aún no salen) quedan con dias=[] y hora/edificio/aula=None.
 """
 import argparse
 import html
+import json
 import re
 import sys
 from datetime import date
+from pathlib import Path
+
+RAIZ = Path(__file__).resolve().parent.parent
+CATALOGO = RAIZ / "web" / "app" / "catalogo.json"
 
 DIAS = ["L", "M", "I", "J", "V", "S"]  # posiciones de la columna "Días" del SIIAU
+
+# Solo los campos que la interfaz y kate_mcp necesitan (el JSON queda liviano).
+CAMPOS = ["ciclo", "nrc", "clave", "materia", "seccion", "creditos", "cupo",
+          "disponibles", "dias", "hora", "edificio", "aula", "profesor", "profesores"]
+
+
+def _leer(ruta: str) -> str:
+    """Lee el HTML con la codificación que declara (el SIIAU usa windows-1252)."""
+    datos = Path(ruta).read_bytes()
+    m = re.search(rb"charset=([\w-]+)", datos[:4096], flags=re.I)
+    codificacion = m.group(1).decode("ascii") if m else "utf-8"
+    try:
+        return datos.decode(codificacion)
+    except (UnicodeDecodeError, LookupError):
+        return datos.decode("cp1252", errors="replace")
 
 
 def _texto(fragmento: str) -> str:
@@ -34,7 +59,7 @@ def _texto(fragmento: str) -> str:
 
 
 def _celdas(fragmento: str) -> list[str]:
-    return [_texto(c) for c in re.findall(r"<TD[^>]*>(.*?)</TD>", fragmento, flags=re.S)]
+    return [_texto(c) for c in re.findall(r"<TD[^>]*>(.*?)</TD>", fragmento, flags=re.S | re.I)]
 
 
 def _fecha(dd_mm_aa: str) -> str:
@@ -62,15 +87,16 @@ def _a_hhmm(minutos: int) -> str:
 
 
 def parsear(ruta: str) -> list[dict]:
-    s = open(ruta, encoding="utf-8").read()
+    s = _leer(ruta)
     ciclo = _ciclo(re.search(r"ciclo (\d{6})", s).group(1))
     clases = []
-    for bloque in re.split(r'<TR style="background-color:#[0-9A-Fa-f]+;">', s)[1:]:
-        nrc, clave, materia, seccion, cr, cup, dis = _celdas(bloque.split("<TABLE", 1)[0])[:7]
-        tablas = re.findall(r"<TABLE.*?</TABLE>", bloque, flags=re.S)
+    for bloque in re.split(r'<TR style="background-color:#[0-9A-Fa-f]+;">', s, flags=re.I)[1:]:
+        nrc, clave, materia, seccion, cr, cup, dis = _celdas(
+            re.split(r"<TABLE", bloque, maxsplit=1, flags=re.I)[0])[:7]
+        tablas = re.findall(r"<TABLE.*?</TABLE>", bloque, flags=re.S | re.I)
 
         sesiones = []
-        for tr in re.findall(r"<TR>(.*?)</TR>", tablas[0] if tablas else "", flags=re.S):
+        for tr in re.findall(r"<TR>(.*?)</TR>", tablas[0] if tablas else "", flags=re.S | re.I):
             c = _celdas(tr)
             if len(c) < 6:
                 continue
@@ -85,7 +111,8 @@ def parsear(ruta: str) -> list[dict]:
             })
 
         profesores = []
-        for tr in re.findall(r"<TR[^>]*>(.*?)</TR>", tablas[1] if len(tablas) > 1 else "", flags=re.S):
+        for tr in re.findall(r"<TR[^>]*>(.*?)</TR>", tablas[1] if len(tablas) > 1 else "",
+                             flags=re.S | re.I):
             c = _celdas(tr)
             if len(c) >= 2 and c[1] not in profesores:
                 profesores.append(c[1])
@@ -115,63 +142,40 @@ def parsear(ruta: str) -> list[dict]:
     return clases
 
 
-def _lit(valor) -> str:
-    """repr compacto con comillas dobles (estilo del stub original)."""
-    if isinstance(valor, str):
-        return '"' + valor.replace("\\", "\\\\").replace('"', '\\"') + '"'
-    if isinstance(valor, (list, tuple)):
-        return "[" + ", ".join(_lit(v) for v in valor) + "]"
-    if isinstance(valor, dict):
-        return "{" + ", ".join(f"{_lit(k)}: {_lit(v)}" for k, v in valor.items()) + "}"
-    return repr(valor)
-
-
-def escribir(clases: list[dict], destino: str, origenes: list[str]) -> None:
-    ciclo = clases[0]["ciclo"] if clases else "?"
-    lineas = [
-        '"""Oferta académica real del CUCEI (SIIAU), generada por importar_siiau.py.',
-        "",
-        f"Ciclo {ciclo} - {len(clases)} NRC. No editar a mano: vuelve a generar el archivo.",
-        'Origen: ' + ", ".join(origenes),
-        "",
-        "Llaves planas (ciclo ... profesor): mismas que el CLASES_STUB original.",
-        "Extras: profesores, multihorario (las sesiones tienen horas distintas; 'hora'",
-        "es entonces la envolvente) y sesiones (detalle exacto por sesión).",
-        '"""',
-        "",
-        "CLASES_STUB: list[dict] = [",
-    ]
-    for c in clases:
-        lineas.append("    {")
-        for k, v in c.items():
-            if k == "sesiones":
-                if not v:
-                    lineas.append('        "sesiones": [],')
-                    continue
-                lineas.append('        "sesiones": [')
-                lineas += [f"            {_lit(s_)}," for s_ in v]
-                lineas.append("        ],")
-            else:
-                lineas.append(f"        {_lit(k)}: {_lit(v)},")
-        lineas.append("    },")
-    lineas.append("]")
-    with open(destino, "w", encoding="utf-8", newline="\n") as f:
-        f.write("\n".join(lineas) + "\n")
+def combinar(existentes: list[dict], nuevas: list[dict]) -> list[dict]:
+    """Los ciclos presentes en `nuevas` reemplazan a los de `existentes`; el resto se conserva."""
+    ciclos_nuevos = {c["ciclo"] for c in nuevas}
+    conservadas = [c for c in existentes if c["ciclo"] not in ciclos_nuevos]
+    # sorted es estable: dentro de cada ciclo se respeta el orden de las páginas.
+    return sorted(conservadas + nuevas, key=lambda c: c["ciclo"])
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("html", nargs="+", help="páginas HTML del SIIAU")
-    ap.add_argument("-o", "--salida", default="clases_stub.py")
+    ap.add_argument("-o", "--salida", default=str(CATALOGO), help="catálogo a actualizar")
     args = ap.parse_args(argv)
 
-    por_nrc: dict[str, dict] = {}
+    por_nrc: dict[tuple[str, str], dict] = {}
     for ruta in args.html:
         for c in parsear(ruta):
-            por_nrc.setdefault(c["nrc"], c)
-    clases = list(por_nrc.values())
-    escribir(clases, args.salida, [r.replace("\\", "/").split("/")[-1] for r in args.html])
-    print(f"{len(clases)} NRC -> {args.salida}")
+            por_nrc.setdefault((c["ciclo"], c["nrc"]), c)
+    nuevas = [{k: c.get(k) for k in CAMPOS} for c in por_nrc.values()]
+
+    destino = Path(args.salida)
+    existentes = json.loads(destino.read_text(encoding="utf-8")) if destino.exists() else []
+    catalogo = combinar(existentes, nuevas)
+    destino.write_text(json.dumps(catalogo, ensure_ascii=False, separators=(",", ":")),
+                       encoding="utf-8")
+
+    for ciclo in sorted({c["ciclo"] for c in nuevas}):
+        del_ciclo = [c for c in nuevas if c["ciclo"] == ciclo]
+        con_horario = sum(1 for c in del_ciclo if c["hora"] and c["dias"])
+        print(f"ciclo {ciclo}: {len(del_ciclo)} NRC ({con_horario} con horario)")
+        if not con_horario:
+            print(f"  aviso: el SIIAU aún no publica horarios de {ciclo}; no se usará mientras "
+                  "exista un ciclo con horarios")
+    print(f"{len(catalogo)} NRC en total -> {destino}")
     return 0
 
 
