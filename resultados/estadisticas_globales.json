@@ -1,0 +1,149 @@
+{
+  "entorno": {
+    "fecha": "2026-11-29T22:16:15",
+    "python": "3.14.10",
+    "sistema": "Linux-7.3.5-arch1-1-x86_64-with-glibc2.44",
+    "cpus": 4
+  },
+  "parametros": {
+    "min_n": 4,
+    "max_n_fb": 18,
+    "semillas": 10,
+    "repeticiones": 3,
+    "ns_grandes": "20,25,30,40,50,75,100",
+    "semillas_grandes": 5,
+    "limite_nodos": 50000,
+    "max_n_sc": 30,
+    "max_creditos": 24,
+    "sin_memoria": false,
+    "salida": "/home/luedalsa/PycharmProjects/KATE-Project/resultados",
+    "plan": [
+      {
+        "tipo": "max_creditos",
+        "dureza": "dura",
+        "creditos": 24.0
+      }
+    ]
+  },
+  "barrido_pequeno": {
+    "instancias": 150,
+    "n_min": 4,
+    "n_max": 18,
+    "semillas_por_n": 10
+  },
+  "correctitud": {
+    "total_instancias": 150,
+    "bt_igual_optimo": 150,
+    "sc_igual_optimo": 150,
+    "bt_optimo_garantizado": 150
+  },
+  "voraz_vs_optimo": {
+    "media": 9.923341243661284,
+    "mediana": 7.881964667054941,
+    "desv": 11.174194803830654,
+    "min": 0.0,
+    "max": 52.317880794701985,
+    "p25": 0.0,
+    "p75": 13.652448278616498,
+    "pct_instancias_optimas": 28.666666666666668,
+    "peor_n": 5,
+    "peor_semilla": 5,
+    "peor_brecha_pct": 52.317880794701985,
+    "brecha_media_n_max_pct": 9.584000430832615
+  },
+  "ajustes_crecimiento": {
+    "desde_n": 8,
+    "tiempo_fb": {
+      "base": 1.8707741200619565,
+      "r2": 0.9892366713722082
+    },
+    "tiempo_vz": {
+      "base": 1.0839781641918655,
+      "r2": 0.602387961550663
+    },
+    "tiempo_bt": {
+      "base": 1.3637814719735002,
+      "r2": 0.9370520318754326
+    },
+    "tiempo_sc": {
+      "base": 1.377186980680711,
+      "r2": 0.9128825411207421
+    },
+    "evals_fb": {
+      "base": 2.0,
+      "r2": 1.0
+    },
+    "nodos_bt": {
+      "base": 1.2906817860319346,
+      "r2": 0.966070822619648
+    },
+    "nodos_sc": {
+      "base": 1.2814818346929442,
+      "r2": 0.9739948860607059
+    },
+    "tiempo_vz_potencia": {
+      "exponente": 1.0591791207568004,
+      "r2": 0.6710715648084536
+    }
+  },
+  "en_n_max": {
+    "n": 18,
+    "instancias": 10,
+    "t_fb_mediana_s": 0.7811703534989647,
+    "t_vz_mediana_s": 0.0003699200005939929,
+    "t_bt_mediana_s": 0.011033647999283858,
+    "t_sc_mediana_s": 0.016053472500061616,
+    "speedup_bt_vs_fb_mediana": 78.76781827007821,
+    "speedup_cota_mediana": 1.3561053076048688,
+    "nodos_bt_mediana": 199.5,
+    "nodos_sc_mediana": 631.5,
+    "frac_espacio_bt_mediana_pct": 0.07610321044921875,
+    "frac_espacio_sc_mediana_pct": 0.24089813232421875,
+    "reduccion_nodos_por_cota_mediana_pct": 62.1755346671266,
+    "podas_factibilidad_media": 635.1,
+    "podas_cota_media": 282.9,
+    "share_podas_cota_pct": 30.816993464052285
+  },
+  "escalabilidad_bt": {
+    "limite_nodos": 50000,
+    "n_max_optimo_garantizado_100pct": 50,
+    "ajuste_tiempo_vz_potencia": {
+      "exponente": 1.0151029973910208,
+      "r2": 0.9939424205201727
+    }
+  },
+  "memoria_pico_kib": {
+    "fb": {
+      "6": 1.1,
+      "8": 1.1,
+      "10": 1.2,
+      "12": 1.2,
+      "14": 1.2,
+      "16": 1.2
+    },
+    "vz": {
+      "6": 1.3,
+      "8": 1.3,
+      "10": 1.3,
+      "12": 1.3,
+      "14": 1.6,
+      "16": 1.6
+    },
+    "bt": {
+      "6": 4.0,
+      "8": 4.2,
+      "10": 4.4,
+      "12": 4.6,
+      "14": 4.8,
+      "16": 5.2
+    },
+    "sc": {
+      "6": 4.1,
+      "8": 4.3,
+      "10": 4.5,
+      "12": 4.7,
+      "14": 5.1,
+      "16": 5.4
+    }
+  }
+}
